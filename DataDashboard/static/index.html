@@ -10,10 +10,12 @@ h2{margin:0 0 8px}h3{margin:18px 0 6px;font-size:14px}
 table{border-collapse:collapse}td,th{padding:2px 8px;border-bottom:1px solid #eee;text-align:left}
 .chip{display:inline-block;padding:1px 7px;margin:1px;border-radius:9px;background:#dde6f3}
 #probe{display:flex;gap:30px}
+#chwrap{display:flex;gap:20px;align-items:flex-start}
+canvas{border:1px solid #ccc}#tt{position:fixed;background:#222;color:#fff;padding:4px 8px;border-radius:4px;pointer-events:none;display:none;white-space:pre}
 .tip{color:#666}
 </style></head><body>
 <div id="side"></div>
-<div id="main"><h2>NPX DataDashboard</h2><p class="tip">Pick a recording day.</p></div>
+<div id="tt"></div><div id="main"><h2>NPX DataDashboard</h2><p class="tip">Pick a recording day.</p></div>
 <script>
 const $=s=>document.querySelector(s);
 let CAT, PAL=['#4e79a7','#f28e2b','#59a14f','#e15759','#76b7b2','#edc948','#b07aa1','#ff9da7','#9c755f','#bab0ac'];
@@ -32,8 +34,8 @@ async function show(day){
   h+=`<h3>Experiments</h3>`+D.experiments.map(e=>`exp${e.exp}: ${e.recordings.length} recordings ${e.mua_files.join(', ')}<br>`).join('');
   h+=`<h3>Spike sorting</h3>`+(D.sorted.length?'<table><tr><th>set<th>units<th>good</tr>'+D.sorted.map(s=>
     `<tr><td><a href="#" onclick="units('${day}','${s.name}');return false">${s.name}</a><td>${s.n_units}<td>${s.n_good}</tr>`).join('')+'</table>':'none');
-  h+=`<h3>Channel → brain area (hand-assigned)</h3><div id=probe>${probe(anat)}</div><div id=units></div>`;
-  $('#main').innerHTML=h;
+  h+=`<h3>Channel → brain area (hand-assigned)</h3><div id=probe>${probe(anat)}</div><h3>Channel responses</h3><div id=chwrap></div><div id=units></div>`;
+  $('#main').innerHTML=h; channels(day);
 }
 function probe(a){
   if(!a.length) return '<span class=tip>No anatomy table for this day.</span>';
@@ -47,5 +49,51 @@ async function units(day,name){
   const ys=u.map(x=>x.y_um), lo=Math.min(...ys), hi=Math.max(...ys), W=300,H=420;
   const pts=u.map(x=>`<circle cx=${40+(x.x_um??0)*0.8} cy=${(x.y_um-lo)/(hi-lo||1)*(H-10)+5} r=${2+Math.min(6,Math.sqrt(x.firing_rate||0))} fill="${x.good?'#d62728':'#999'}" opacity=.6><title>unit ${x.unit_id} ${x.peak_channel_id}\n${(x.firing_rate||0).toFixed(1)} Hz snr ${(x.snr||0).toFixed(1)}</title></circle>`).join('');
   $('#units').innerHTML=`<h3>Units ${name} (red = good)</h3><svg width=${W} height=${H}>${pts}</svg>`;
+}
+
+// ---- channel response panel: rows = channels (tip at bottom), columns = measures ----
+const COLS=[ // [label, getter(sacc,chk,i)->value|null, scale max, diverging?]
+ ['checker',(s,c,i)=>c?.effect[i],2],
+ ['visual',(s,c,i)=>s&&sw(s,'visual',i),1.5],['delay',(s,c,i)=>s&&sw(s,'delay',i),1.5],
+ ['peri',(s,c,i)=>s&&sw(s,'peri',i),1.5],['post',(s,c,i)=>s&&sw(s,'post',i),1.5],
+ ['tune vis',(s,c,i)=>tun(s,'visual',i),.6,1],['tune plan',(s,c,i)=>tun(s,'plan',i),.6,1],['tune exec',(s,c,i)=>tun(s,'exec',i),.6,1]];
+function sw(s,w,i){const k=s.screening.windows.indexOf(w);return s.screening.effect[i][k]}
+function tun(s,ep,i){const pe=s.planexec?.saclocked??s.planexec?.gocue; if(!pe) return null; const t=pe[ep=='visual'?'visual':ep];
+  return t.responsive[i]?t.resultantLen[i]:null}
+function rgb(v,mx,seq){ if(v==null||isNaN(v)) return '#f1f1f1'; const t=Math.max(-1,Math.min(1,v/mx));
+  if(seq) return `hsl(215,70%,${95-70*Math.max(0,t)}%)`;
+  return t>=0?`hsl(10,75%,${96-48*t}%)`:`hsl(215,70%,${96+48*t}%)`}
+async function channels(day){
+  const have=CAT.days[day].have||[]; const w=$('#chwrap');
+  if(!have.length){w.innerHTML='<span class=tip>No precomputed channel data for this day yet.</span>';return}
+  const [s,c]=await Promise.all(['saccade','checkerboard'].map(k=>have.includes(k)?fetch(`/api/${k}/${day}`).then(r=>r.json()):null));
+  const n=(s||c).chDepthUm?.length||(c.effect.length), cw=46, rh=1.5, aw=60, H=n*rh, W=aw+COLS.length*cw;
+  const cv=document.createElement('canvas'); cv.width=W; cv.height=H+30; const g=cv.getContext('2d');
+  const row=i=>H-(i+1)*rh;
+  if(s){const L=s.L3; for(let i=0;i<n;i++){g.fillStyle=col(L[i]||'?');g.fillRect(0,row(i),aw-6,rh+.5)}}
+  COLS.forEach(([lab,f,mx,seq],j)=>{for(let i=0;i<n;i++){g.fillStyle=rgb(f(s,c,i),mx,seq);g.fillRect(aw+j*cw,row(i),cw-2,rh+.5)}
+    g.fillStyle='#222';g.font='10px system-ui';g.fillText(lab,aw+j*cw,H+12)});
+  g.fillText('area L3',0,H+12);
+  const side=document.createElement('div'); side.id='detail'; side.innerHTML='<span class=tip>Click a channel for PSTHs.</span>';
+  w.append(cv,side);
+  const tt=$('#tt');
+  const chAt=e=>{const r=cv.getBoundingClientRect(),y=e.clientY-r.top,i=Math.floor((H-y)/rh);return(i>=0&&i<n)?i:null};
+  cv.onmousemove=e=>{const i=chAt(e); if(i==null){tt.style.display='none';return}
+    tt.style.display='block';tt.style.left=e.clientX+12+'px';tt.style.top=e.clientY+12+'px';
+    tt.textContent=`ch ${i}`+(s?`  ${s.chDepthUm[i]} µm\n${s.L6[i]||s.area[i]||''}\n`+(s.depthBelowSurfaceMm[i]!=null?`~${s.depthBelowSurfaceMm[i].toFixed?.(2)} mm below surface`:''):'')};
+  cv.onmouseleave=()=>tt.style.display='none';
+  cv.onclick=e=>{const i=chAt(e); if(i!=null) detail(s,c,i,side)};
+}
+function line(arr,x0,dt,W,H,mn,mx,color){const p=arr.map((v,k)=>`${(k*dt)/(arr.length*dt)*W},${H-(v-mn)/(mx-mn||1)*H}`).join(' ');return `<polyline points="${p}" fill=none stroke="${color}" stroke-width=1.3 />`}
+function detail(s,c,i,el){
+  let h=`<h3 style="margin-top:0">channel ${i}${s?` · ${s.L6[i]||s.area[i]||'?'}`:''}</h3>`;
+  const W=360,H=130;
+  if(s){const P=s.psth, series=P.data.map(d=>d[i]); const all=series.flat(), mn=Math.min(...all), mx=Math.max(...all);
+    const zx=(0-P.t0)/(series[0].length*P.dt)*W;
+    h+=`<div>Saccade task, go-cue locked, by target direction (n=${P.nTrials.join(',')})</div><svg width=${W} height=${H} style="border:1px solid #ddd"><line x1=${zx} x2=${zx} y1=0 y2=${H} stroke="#bbb"/>`+
+      series.map((a,d)=>line(a,P.t0,P.dt,W,H,mn,mx,`hsl(${d*45},65%,45%)`)).join('')+'</svg><div class=tip>colors = direction 0°..315° in 45° steps</div>';}
+  if(c){const a=c.psth[i], mn=Math.min(...a), mx=Math.max(...a), zx=(0-c.psth_t0)/(a.length*c.psth_dt)*W;
+    h+=`<div style="margin-top:10px">Checkerboard flash (n=${c.n_trials}; effect ${c.effect[i]}, q=${c.q[i].toExponential(1)})</div><svg width=${W} height=${H} style="border:1px solid #ddd"><line x1=${zx} x2=${zx} y1=0 y2=${H} stroke="#bbb"/>${line(a,c.psth_t0,c.psth_dt,W,H,mn,mx,'#222')}</svg>`;}
+  el.innerHTML=h;
 }
 </script></body></html>
