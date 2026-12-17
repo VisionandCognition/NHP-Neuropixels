@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>NPX DataDashboard</title>
+<style>
+body{margin:0;font:13px system-ui;display:flex;height:100vh;color:#222}
+#side{width:150px;overflow:auto;border-right:1px solid #ccc;background:#f6f7f9}
+#side div{padding:5px 10px;cursor:pointer}#side div:hover{background:#e3e8f0}#side .sel{background:#2b5fa8;color:#fff}
+#side small{opacity:.6}
+#main{flex:1;overflow:auto;padding:14px 20px}
+h2{margin:0 0 8px}h3{margin:18px 0 6px;font-size:14px}
+table{border-collapse:collapse}td,th{padding:2px 8px;border-bottom:1px solid #eee;text-align:left}
+.chip{display:inline-block;padding:1px 7px;margin:1px;border-radius:9px;background:#dde6f3}
+#probe{display:flex;gap:30px}
+.tip{color:#666}
+</style></head><body>
+<div id="side"></div>
+<div id="main"><h2>NPX DataDashboard</h2><p class="tip">Pick a recording day.</p></div>
+<script>
+const $=s=>document.querySelector(s);
+let CAT, PAL=['#4e79a7','#f28e2b','#59a14f','#e15759','#76b7b2','#edc948','#b07aa1','#ff9da7','#9c755f','#bab0ac'];
+const colorOf={}; const col=k=>colorOf[k]??(colorOf[k]=PAL[Object.keys(colorOf).length%PAL.length]);
+fetch('/api/catalog').then(r=>r.json()).then(c=>{CAT=c;
+  $('#side').innerHTML=Object.keys(c.days).map(d=>
+   `<div data-d="${d}">${d}<br><small>${c.days[d].runs.length} runs${c.anatomy_days.includes(d)?' · anat':''}</small></div>`).join('');
+  document.querySelectorAll('#side div').forEach(e=>e.onclick=()=>show(e.dataset.d));
+});
+async function show(day){
+  document.querySelectorAll('#side div').forEach(e=>e.classList.toggle('sel',e.dataset.d==day));
+  const D=CAT.days[day], anat=await (await fetch('/api/anatomy/'+day)).json();
+  const by={}; D.runs.forEach(r=>(by[r.dataset+' / '+r.stim]??=[]).push(r.run));
+  let h=`<h2>${CAT.monkey} · ${day}</h2><h3>Runs by paradigm</h3><table>`+
+    Object.entries(by).map(([k,v])=>`<tr><td>${k}</td><td>${v.map(n=>`<span class=chip>${n}</span>`).join('')}</td></tr>`).join('')+'</table>';
+  h+=`<h3>Experiments</h3>`+D.experiments.map(e=>`exp${e.exp}: ${e.recordings.length} recordings ${e.mua_files.join(', ')}<br>`).join('');
+  h+=`<h3>Spike sorting</h3>`+(D.sorted.length?'<table><tr><th>set<th>units<th>good</tr>'+D.sorted.map(s=>
+    `<tr><td><a href="#" onclick="units('${day}','${s.name}');return false">${s.name}</a><td>${s.n_units}<td>${s.n_good}</tr>`).join('')+'</table>':'none');
+  h+=`<h3>Channel → brain area (hand-assigned)</h3><div id=probe>${probe(anat)}</div><div id=units></div>`;
+  $('#main').innerHTML=h;
+}
+function probe(a){
+  if(!a.length) return '<span class=tip>No anatomy table for this day.</span>';
+  const H=420,W=40,max=384,sc=H/max;
+  const bars=a.map(r=>`<rect x=0 y=${r.ChanIdxStart*sc} width=${W} height=${Math.max(1,(r.ChanIdxEnd-r.ChanIdxStart+1)*sc)} fill="${col(r.L3||'?')}"><title>ch ${r.ChanIdxStart}-${r.ChanIdxEnd}: ${r.L6||r.AssignedArea}\n%resp ${r.PctResponsive} %dir ${r.PctDirectional}\nconf ${r.Confidence}</title></rect>`).join('');
+  const leg=[...new Set(a.map(r=>r.L3||'?'))].map(k=>`<div><span class=chip style="background:${col(k)};color:#fff">${k}</span></div>`).join('');
+  return `<svg width=${W+10} height=${H}>${bars}</svg><div>${leg}<div class=tip>channel 0 (tip) at top. Hover for detail.</div></div>`;
+}
+async function units(day,name){
+  const u=await (await fetch(`/api/units/${day}/${name}`)).json();
+  const ys=u.map(x=>x.y_um), lo=Math.min(...ys), hi=Math.max(...ys), W=300,H=420;
+  const pts=u.map(x=>`<circle cx=${40+(x.x_um??0)*0.8} cy=${(x.y_um-lo)/(hi-lo||1)*(H-10)+5} r=${2+Math.min(6,Math.sqrt(x.firing_rate||0))} fill="${x.good?'#d62728':'#999'}" opacity=.6><title>unit ${x.unit_id} ${x.peak_channel_id}\n${(x.firing_rate||0).toFixed(1)} Hz snr ${(x.snr||0).toFixed(1)}</title></circle>`).join('');
+  $('#units').innerHTML=`<h3>Units ${name} (red = good)</h3><svg width=${W} height=${H}>${pts}</svg>`;
+}
+</script></body></html>
