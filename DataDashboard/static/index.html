@@ -35,8 +35,8 @@ async function show(day){
   h+=`<h3>Experiments</h3>`+D.experiments.map(e=>`exp${e.exp}: ${e.recordings.length} recordings ${e.mua_files.join(', ')}<br>`).join('');
   h+=`<h3>Spike sorting</h3>`+(D.sorted.length?'<table><tr><th>set<th>units<th>good</tr>'+D.sorted.map(s=>
     `<tr><td><a href="#" onclick="units('${day}','${s.name}');return false">${s.name}</a><td>${s.n_units}<td>${s.n_good}</tr>`).join('')+'</table>':'none');
-  h+=`<h3>Channel → brain area (hand-assigned)</h3><div id=probe>${probe(anat)}</div><h3>Channel responses</h3><div id=chwrap></div><h3>Receptive fields (sorted units)</h3><div id=rfwrap></div><div id=units></div>`;
-  $('#main').innerHTML=h; channels(day); rfpanel(day);
+  h+=`<h3>Channel → brain area (hand-assigned)</h3><div id=probe>${probe(anat)}</div><h3>Channel responses</h3><div id=chwrap></div><h3>Receptive fields (sorted units)</h3><div id=rfwrap></div><div id=units></div><h3>Behaviour &amp; eye per run</h3><div id=bewrap></div>`;
+  $('#main').innerHTML=h; channels(day); rfpanel(day); behpanel(day);
 }
 function probe(a){
   if(!a.length) return '<span class=tip>No anatomy table for this day.</span>';
@@ -171,5 +171,41 @@ function areadet(a){
   } else h+='<p class=tip>No RF units in this area.</p>';
   $('#areadet').innerHTML=h;
   $('#areadet').querySelectorAll('a[data-day]').forEach(l=>l.onclick=e=>{e.preventDefault();show(l.dataset.day)});
+}
+
+// ---------- behaviour + eye per run ----------
+async function behpanel(day){
+  const w=$('#bewrap'); if(!(CAT.days[day].have||[]).includes('behav')){w.innerHTML='<span class=tip>No behaviour/eye precompute for this day yet.</span>';return}
+  const B=await (await fetch('/api/behav/'+day)).json();
+  const f=(v,d=0)=>v==null?'–':(+v).toFixed(d);
+  w.innerHTML=`<p class=tip>Behaviour = trial outcomes from the task log (ct runs only; other paradigms are passive). Eye = NI AI0/AI1 (assumed X/Y), AI2 (pupil), sampled in 0.1 s bursts every ~10 s from the run's recording; ${B.calibrated?'dva via this day\'s saccade-run affine calibration (approximate for other runs)':'volts only (no saccade calibration this day)'}.</p>`+
+   '<table><tr><th>run<th>paradigm<th>trials<th>% correct<th>no outcome<th>min<th>eye: blink %<th>fix. spread (MAD x,y)<th>pupil at rail %</tr>'+
+   B.runs.map((r,i)=>{const b=r.behaviour,e=r.eye;return `<tr data-i=${i} style="cursor:pointer"><td>${r.run}<td>${r.dataset} / ${r.stim}<td>${b?b.n_started:'–'}<td>${b?f(b.pct_correct_of_started,0):'–'}<td>${b?b.n_none:'–'}<td>${b?f(b.duration_min,1):(e?f(e.dur_s/60,1):'–')}<td>${e?f(e.blink_frac*100,1):'–'}<td>${e&&e.mad?e.mad.join(', ')+' '+e.unit:'–'}<td>${e&&e.pupil_rail_frac!=null?f(e.pupil_rail_frac*100,1):'–'}</tr>`}).join('')+'</table><div id=bedet></div>';
+  w.querySelectorAll('tr[data-i]').forEach(t=>t.onclick=()=>{w.querySelectorAll('tr[data-i]').forEach(x=>x.style.background=x==t?'#e3e8f0':'');bedetail(B,B.runs[+t.dataset.i])});
+  const first=B.runs.findIndex(r=>r.behaviour); if(first>=0) w.querySelector(`tr[data-i="${first}"]`).click();
+}
+function bedetail(B,r){
+  const b=r.behaviour,e=r.eye; let h=`<h3>run ${r.run} · ${r.dataset} / ${r.stim}</h3><div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start">`;
+  if(b){
+    const bl=b.blocks,W=300,H=140,sx=i=>30+i/Math.max(1,bl.length-1)*(W-40),sy=v=>H-20-v/100*(H-30);
+    h+=`<div><b>behaviour</b><br>${b.n_started} trials: ${b.n_correct} correct, ${b.n_error} error, ${b.n_none} no outcome (fixation break / abort); ${b.n_reward} rewards; ${b.duration_min} min<br>% correct (of started) per 20-trial block:<br><svg width=${W} height=${H} style="border:1px solid #ccc"><polyline fill=none stroke="#2b5fa8" stroke-width=1.5 points="${bl.map((v,i)=>sx(i)+','+sy(v)).join(' ')}"/>${[0,50,100].map(v=>`<text x=2 y=${sy(v)+3} font-size=9 fill="#666">${v}</text>`).join('')}</svg>`;
+    for(const k of Object.keys(b).filter(k=>k.startsWith('by_'))){
+      h+=`<br>${k.slice(3)}: <table><tr><th>${k.slice(3)}<th>n<th>% correct<th>% no outcome</tr>`+Object.entries(b[k]).map(([u,x])=>`<tr><td>${u}<td>${x.n}<td>${x.pct_correct}<td>${x.pct_none}</tr>`).join('')+'</table>'}
+    h+='</div>';
+  } else h+='<div class=tip>No trial events in this run\'s log (passive paradigm).</div>';
+  if(e&&e.hist){
+    const nb=e.hist.nb,c=7,mx=Math.max(...e.hist.counts.flat());
+    const cv=document.createElement('canvas'); cv.width=nb*c; cv.height=nb*c; const g=cv.getContext('2d');
+    for(let y=0;y<nb;y++)for(let x=0;x<nb;x++){const v=e.hist.counts[y][x]; g.fillStyle=v?`hsl(215,70%,${95-70*Math.sqrt(v/mx)}%)`:'#fafafa'; g.fillRect(x*c,(nb-1-y)*c,c,c)}
+    g.strokeStyle='#bbb'; g.beginPath(); g.moveTo(nb*c/2,0); g.lineTo(nb*c/2,nb*c); g.moveTo(0,nb*c/2); g.lineTo(nb*c,nb*c/2); g.stroke();
+    const tid='cv'+Math.random().toString(36).slice(2); h+=`<div><b>eye position</b> (${e.unit}, ±${e.hist.ext}; ${e.dur_s/60|0} min window; blinks excluded)<br><span id=${tid}></span><br><span class=tip>median ${e.median.join(', ')} · spread (MAD) ${e.mad.join(', ')} · blink ${(e.blink_frac*100).toFixed(1)}%</span></div>`;
+    // trace
+    const tr=e.trace,W=420,H=140,n=tr.length,t=i=>30+i/Math.max(1,n-1)*(W-40),ext=e.hist.ext,sy=v=>H/2-v/ext*(H/2-6);
+    const line=(k,col)=>{let p='',pen=false;tr.forEach((q,i)=>{if(!q){pen=false;return}p+=(pen?'L':'M')+t(i).toFixed(1)+','+sy(q[k]).toFixed(1);pen=true});return `<path d="${p}" fill=none stroke="${col}" stroke-width=1.2 />`};
+    const pr=e.pupil,pmn=Math.min(...pr),pmx=Math.max(...pr);
+    h+=`<div><b>eye position over the run</b> (median per burst; x dark, y orange)<br><svg width=${W} height=${H} style="border:1px solid #ccc"><line x1=30 x2=${W-10} y1=${H/2} y2=${H/2} stroke="#ddd"/>${line(0,'#333')}${line(1,'#e8801a')}</svg><br><b>pupil (AI2, V)</b><br><svg width=${W} height=60 style="border:1px solid #ccc"><polyline fill=none stroke="#59a14f" points="${pr.map((v,i)=>t(i).toFixed(1)+','+(54-(v-pmn)/((pmx-pmn)||1)*48).toFixed(1)).join(' ')}"/></svg></div>`;
+    $('#bedet').innerHTML=h+'</div>'; document.getElementById(tid).append(cv); return;
+  } else h+=`<div class=tip>${e?'Too few valid eye samples.':'No eye data (no matching recording).'}</div>`;
+  $('#bedet').innerHTML=h+'</div>';
 }
 </script></body></html>
