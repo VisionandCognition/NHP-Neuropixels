@@ -14,7 +14,7 @@ def index(): return send_from_directory("static", "index.html")
 def catalog():
     if not C.CATALOG.exists(): abort(404, "run build_catalog.py first")
     cat = json.loads(C.CATALOG.read_text())
-    for kind in ("saccade", "checkerboard"):
+    for kind in ("saccade", "checkerboard", "rfmap"):
         have = {p.stem for p in (C.CATALOG.parent / kind).glob("*.json")}
         for d, v in cat["days"].items(): v.setdefault("have", []).extend([kind] if d in have else [])
     cat["anatomy_days"] = sorted(set(map(str, _anat.Day))) if len(_anat) else []
@@ -39,6 +39,9 @@ def saccade(day): return _cached("saccade", day)
 
 @app.get("/api/checkerboard/<day>")
 def checkerboard(day): return _cached("checkerboard", day)
+
+@app.get("/api/rfmap/<day>")
+def rfmap(day): return _cached("rfmap", day)
 
 @app.get("/api/units/<day>/<name>")
 def units(day, name):

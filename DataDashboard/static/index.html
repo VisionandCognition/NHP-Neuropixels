@@ -34,8 +34,8 @@ async function show(day){
   h+=`<h3>Experiments</h3>`+D.experiments.map(e=>`exp${e.exp}: ${e.recordings.length} recordings ${e.mua_files.join(', ')}<br>`).join('');
   h+=`<h3>Spike sorting</h3>`+(D.sorted.length?'<table><tr><th>set<th>units<th>good</tr>'+D.sorted.map(s=>
     `<tr><td><a href="#" onclick="units('${day}','${s.name}');return false">${s.name}</a><td>${s.n_units}<td>${s.n_good}</tr>`).join('')+'</table>':'none');
-  h+=`<h3>Channel → brain area (hand-assigned)</h3><div id=probe>${probe(anat)}</div><h3>Channel responses</h3><div id=chwrap></div><div id=units></div>`;
-  $('#main').innerHTML=h; channels(day);
+  h+=`<h3>Channel → brain area (hand-assigned)</h3><div id=probe>${probe(anat)}</div><h3>Channel responses</h3><div id=chwrap></div><h3>Receptive fields (sorted units)</h3><div id=rfwrap></div><div id=units></div>`;
+  $('#main').innerHTML=h; channels(day); rfpanel(day);
 }
 function probe(a){
   if(!a.length) return '<span class=tip>No anatomy table for this day.</span>';
@@ -58,7 +58,7 @@ const COLS=[ // [label, getter(sacc,chk,i)->value|null, scale max, diverging?]
  ['peri',(s,c,i)=>s&&sw(s,'peri',i),1.5],['post',(s,c,i)=>s&&sw(s,'post',i),1.5],
  ['tune vis',(s,c,i)=>tun(s,'visual',i),.6,1],['tune plan',(s,c,i)=>tun(s,'plan',i),.6,1],['tune exec',(s,c,i)=>tun(s,'exec',i),.6,1]];
 function sw(s,w,i){const k=s.screening.windows.indexOf(w);return s.screening.effect[i][k]}
-function tun(s,ep,i){const pe=s.planexec?.saclocked??s.planexec?.gocue; if(!pe) return null; const t=pe[ep=='visual'?'visual':ep];
+function tun(s,ep,i){if(!s) return null; const pe=s.planexec?.saclocked??s.planexec?.gocue; if(!pe) return null; const t=pe[ep=='visual'?'visual':ep];
   return t.responsive[i]?t.resultantLen[i]:null}
 function rgb(v,mx,seq){ if(v==null||isNaN(v)) return '#f1f1f1'; const t=Math.max(-1,Math.min(1,v/mx));
   if(seq) return `hsl(215,70%,${95-70*Math.max(0,t)}%)`;
@@ -67,7 +67,7 @@ async function channels(day){
   const have=CAT.days[day].have||[]; const w=$('#chwrap');
   if(!have.length){w.innerHTML='<span class=tip>No precomputed channel data for this day yet.</span>';return}
   const [s,c]=await Promise.all(['saccade','checkerboard'].map(k=>have.includes(k)?fetch(`/api/${k}/${day}`).then(r=>r.json()):null));
-  const n=(s||c).chDepthUm?.length||(c.effect.length), cw=46, rh=1.5, aw=60, H=n*rh, W=aw+COLS.length*cw;
+  const n=s?s.chDepthUm.length:c.effect.length, cw=46, rh=1.5, aw=60, H=n*rh, W=aw+COLS.length*cw;
   const cv=document.createElement('canvas'); cv.width=W; cv.height=H+30; const g=cv.getContext('2d');
   const row=i=>H-(i+1)*rh;
   if(s){const L=s.L3; for(let i=0;i<n;i++){g.fillStyle=col(L[i]||'?');g.fillRect(0,row(i),aw-6,rh+.5)}}
@@ -95,5 +95,42 @@ function detail(s,c,i,el){
   if(c){const a=c.psth[i], mn=Math.min(...a), mx=Math.max(...a), zx=(0-c.psth_t0)/(a.length*c.psth_dt)*W;
     h+=`<div style="margin-top:10px">Checkerboard flash (n=${c.n_trials}; effect ${c.effect[i]}, q=${c.q[i].toExponential(1)})</div><svg width=${W} height=${H} style="border:1px solid #ddd"><line x1=${zx} x2=${zx} y1=0 y2=${H} stroke="#bbb"/>${line(a,c.psth_t0,c.psth_dt,W,H,mn,mx,'#222')}</svg>`;}
   el.innerHTML=h;
+}
+
+// ---- receptive fields from spike-sorted units ----
+async function rfpanel(day){
+  const w=$('#rfwrap'); if(!(CAT.days[day].have||[]).includes('rfmap')){w.innerHTML='<span class=tip>No RF data for this day.</span>';return}
+  const R=await (await fetch('/api/rfmap/'+day)).json();
+  w.innerHTML=R.runs.map((r,i)=>`<div style="margin:4px 0"><a href="#" data-i="${i}" class=rfrun>run ${r.run} ${r.stim}</a> — ${r.status}${r.n_trials?`, ${r.n_trials} trials, ${r.units.length} units (rec ${r.exp}/${r.rec}, sort ${r.sort})`:''}</div>`).join('')+'<div id=rfview></div>';
+  w.querySelectorAll('.rfrun').forEach(a=>a.onclick=e=>{e.preventDefault();rfshow(R.runs[+a.dataset.i])});
+  const first=R.runs.findIndex(r=>r.status=='ok'); if(first>=0) rfshow(R.runs[first]);
+}
+function rfshow(r){
+  if(r.status!='ok'){$('#rfview').innerHTML='';return}
+  const thr0=r.stim=='barsweep'?4:6;
+  $('#rfview').innerHTML=`<div>${r.stim}: SNR ≥ <input id=thr type=number value=${thr0} step=0.5 style="width:50px"> <label><input id=good type=checkbox> good units only</label> <span id=cnt class=tip></span></div><div id=rfplots style="display:flex;gap:20px;align-items:flex-start"></div>`;
+  const draw=()=>{
+    const thr=+$('#thr').value, gd=$('#good').checked, U=r.units.filter(u=>u.snr>=thr&&(!gd||u.good));
+    $('#cnt').textContent=U.length+' units';
+    const W=440,H=300,X0=-40,X1=40,Y0=-24,Y1=24,sx=x=>(x-X0)/(X1-X0)*W,sy=y=>H-(y-Y0)/(Y1-Y0)*H;
+    const ys=U.map(u=>u.y_um), lo=Math.min(...ys), hi=Math.max(...ys);
+    const colr=y=>`hsl(${240-240*(y-lo)/((hi-lo)||1)},75%,45%)`;
+    let s=`<svg width=${W} height=${H} style="border:1px solid #ccc;background:#fafafa"><line x1=${sx(0)} x2=${sx(0)} y1=0 y2=${H} stroke="#ddd"/><line x1=0 x2=${W} y1=${sy(0)} y2=${sy(0)} stroke="#ddd"/>`;
+    U.forEach(u=>{ if(r.stim=='barsweep') s+=`<rect x=${sx(u.cx-u.w/2)} y=${sy(u.cy+u.h/2)} width=${u.w/(X1-X0)*W} height=${u.h/(Y1-Y0)*H} fill=none stroke="${colr(u.y_um)}" opacity=.35 />`;
+      s+=`<circle cx=${sx(u.cx)} cy=${sy(u.cy)} r=3.5 fill="${colr(u.y_um)}" opacity=.8 data-u="${u.unit}"><title>unit ${u.unit} (${u.ch}, ${Math.round(u.y_um)} µm)\nRF centre ${u.cx}, ${u.cy} dva  snr ${u.snr}${u.w?`\nsize ${u.w}×${u.h}`:''}</title></circle>`});
+    s+=`<text x=4 y=12 font-size=10 fill="#666">dva (x right, y up); colour = position along probe (blue = near tip, red = far from tip)</text></svg>`;
+    // depth strip: RF centre x and y vs probe depth
+    const D=260; let d=`<svg width=330 height=${H} style="border:1px solid #ccc"><text x=4 y=12 font-size=10 fill="#666">RF centre vs probe depth (µm): x (dark), y (orange)</text>`;
+    U.forEach(u=>{const yy=H-(u.y_um-lo)/((hi-lo)||1)*(H-30)-10; d+=`<circle cx=${(u.cx-X0)/(X1-X0)*150+10} cy=${yy} r=2.5 fill="#333"/><circle cx=${(u.cy-Y0)/(Y1-Y0)*150+170} cy=${yy} r=2.5 fill="#e8801a"/>`});
+    d+='</svg>';
+    $('#rfplots').innerHTML=s+d;
+    if(r.stim=='sparsenoise') $('#rfplots').querySelectorAll('circle[data-u]').forEach(c=>c.onclick=()=>{const u=U.find(x=>x.unit==+c.dataset.u); if(u.map) rfmapshow(u)});
+  };
+  $('#thr').oninput=draw; $('#good').onchange=draw; draw();
+}
+function rfmapshow(u){
+  const m=u.map,nx=m.length,ny=m[0].length,c=8,mx=Math.max(...m.flat()); const cv=document.createElement('canvas'); cv.width=nx*c; cv.height=ny*c; const g=cv.getContext('2d');
+  for(let i=0;i<nx;i++)for(let j=0;j<ny;j++){g.fillStyle=`hsl(10,75%,${96-60*Math.max(0,m[i][j]/mx)}%)`;g.fillRect(i*c,(ny-1-j)*c,c,c)}
+  const el=document.createElement('div'); el.innerHTML=`<div>unit ${u.unit}: sparse-noise map (2 dva bins)</div>`; el.append(cv); $('#rfplots').append(el);
 }
 </script></body></html>
