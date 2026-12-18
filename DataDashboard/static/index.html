@@ -21,9 +21,10 @@ const $=s=>document.querySelector(s);
 let CAT, PAL=['#4e79a7','#f28e2b','#59a14f','#e15759','#76b7b2','#edc948','#b07aa1','#ff9da7','#9c755f','#bab0ac'];
 const colorOf={}; const col=k=>colorOf[k]??(colorOf[k]=PAL[Object.keys(colorOf).length%PAL.length]);
 fetch('/api/catalog').then(r=>r.json()).then(c=>{CAT=c;
-  $('#side').innerHTML=Object.keys(c.days).map(d=>
+  $('#side').innerHTML='<div id=areabtn><b>Cross-day<br>by area</b></div>'+Object.keys(c.days).map(d=>
    `<div data-d="${d}">${d}<br><small>${c.days[d].runs.length} runs${c.anatomy_days.includes(d)?' · anat':''}</small></div>`).join('');
-  document.querySelectorAll('#side div').forEach(e=>e.onclick=()=>show(e.dataset.d));
+  document.querySelectorAll('#side div[data-d]').forEach(e=>e.onclick=()=>show(e.dataset.d));
+  $('#areabtn').onclick=areaview;
 });
 async function show(day){
   document.querySelectorAll('#side div').forEach(e=>e.classList.toggle('sel',e.dataset.d==day));
@@ -132,5 +133,43 @@ function rfmapshow(u){
   const m=u.map,nx=m.length,ny=m[0].length,c=8,mx=Math.max(...m.flat()); const cv=document.createElement('canvas'); cv.width=nx*c; cv.height=ny*c; const g=cv.getContext('2d');
   for(let i=0;i<nx;i++)for(let j=0;j<ny;j++){g.fillStyle=`hsl(10,75%,${96-60*Math.max(0,m[i][j]/mx)}%)`;g.fillRect(i*c,(ny-1-j)*c,c,c)}
   const el=document.createElement('div'); el.innerHTML=`<div>unit ${u.unit}: sparse-noise map (2 dva bins)</div>`; el.append(cv); $('#rfplots').append(el);
+}
+
+// ---------- cross-day area view ----------
+const AM=[['scr','any resp.'],['visual_resp','visual'],['plan_resp','plan'],['exec_resp','exec'],['visual_tuned','tuned vis'],['plan_tuned','tuned plan'],['exec_tuned','tuned exec'],['cb_resp','checker']];
+let AREAS, AREASEL=null, SORTK='n_ch', SHOWAMB=false;
+async function areaview(){
+  document.querySelectorAll('#side div').forEach(e=>e.classList.toggle('sel',e.id=='areabtn'));
+  if(!AREAS) AREAS=await (await fetch('/api/areas')).json();
+  const pool=(a,k)=>{let n=0,s=0;a.days.forEach(d=>{if(d[k]!=null){n+=d.n;s+=d[k]*d.n}});return n?s/n:null};
+  const rows=AREAS.areas.filter(a=>SHOWAMB||!a.ambiguous).map(a=>({a,v:Object.fromEntries(AM.map(([k])=>[k,pool(a,k)])),rf:a.days.reduce((t,d)=>t+(d.rf_n||0),0)}));
+  rows.sort((x,y)=>SORTK=='n_ch'?y.a.n_ch-x.a.n_ch:SORTK=='rf'?y.rf-x.rf:(y.v[SORTK]??-1)-(x.v[SORTK]??-1));
+  const cell=v=>v==null?'<td style="color:#bbb">–</td>':`<td style="background:hsl(215,70%,${100-55*v}%);color:${v>.55?'#fff':'#222'};text-align:center">${Math.round(v*100)}</td>`;
+  let h=`<h2>Cross-day by brain area</h2><p class=tip>Channels pooled over days by hand-assigned L6 label (channel-weighted). Values = % of channels. Labels are by-eye, not histology. Click header to sort, row for per-day detail.</p>
+   <label><input type=checkbox id=amb ${SHOWAMB?'checked':''}> include ambiguous labels (“A or B”, “?”, white matter…)</label>
+   <table style="margin-top:8px"><tr><th>area<th data-k=n_ch>days<th data-k=n_ch>ch`+AM.map(([k,l])=>`<th data-k=${k}>${l}`).join('')+`<th data-k=rf>RF units</tr>`+
+   rows.map((r,i)=>`<tr data-i="${i}" style="cursor:pointer;${AREASEL==r.a.name?'outline:2px solid #2b5fa8':''}"><td>${r.a.name}<td>${r.a.n_days}<td>${r.a.n_ch}`+AM.map(([k])=>cell(r.v[k])).join('')+`<td>${r.rf||'–'}</tr>`).join('')+`</table><div id=areadet></div>`;
+  $('#main').innerHTML=h;
+  $('#amb').onchange=e=>{SHOWAMB=e.target.checked;areaview()};
+  $('#main').querySelectorAll('th[data-k]').forEach(t=>{t.style.cursor='pointer';t.onclick=()=>{SORTK=t.dataset.k;areaview()}});
+  $('#main').querySelectorAll('tr[data-i]').forEach(t=>t.onclick=()=>{AREASEL=rows[+t.dataset.i].a.name;areadet(rows[+t.dataset.i].a);$('#main').querySelectorAll('tr[data-i]').forEach(x=>x.style.outline=x==t?'2px solid #2b5fa8':'')});
+  if(AREASEL){const r=rows.find(r=>r.a.name==AREASEL); if(r) areadet(r.a)}
+}
+function areadet(a){
+  const days=a.days.slice().sort((x,y)=>x.day<y.day?-1:1);
+  const cell=v=>v==null?'<td style="color:#bbb">–</td>':`<td style="background:hsl(215,70%,${100-55*v}%);color:${v>.55?'#fff':'#222'};text-align:center">${Math.round(v*100)}</td>`;
+  let h=`<h3>${a.name} — ${a.n_ch} channels, ${a.n_days} days</h3><table><tr><th>day<th>ch<th>depth below surface (mm)`+AM.map(([k,l])=>`<th>${l}`).join('')+`<th>exec effect<th>RF units</tr>`+
+   days.map(d=>`<tr><td><a href="#" data-day="${d.day}">${d.day}</a><td>${d.n}<td>${d.depth_mm?d.depth_mm.join(' – '):'–'}`+AM.map(([k])=>cell(d[k])).join('')+`<td>${d.exec_eff!=null?d.exec_eff.toFixed(2):'–'}<td>${d.rf_n??'–'}</tr>`).join('')+'</table>';
+  const U=days.flatMap((d,di)=>(d.rf||[]).map(u=>({cx:u[0],cy:u[1],stim:u[2],good:u[3],day:d.day,di})));
+  if(U.length){
+    const W=440,H=300,X0=-40,X1=40,Y0=-24,Y1=24,sx=x=>(x-X0)/(X1-X0)*W,sy=y=>H-(y-Y0)/(Y1-Y0)*H, dc=i=>`hsl(${(i*137)%360},65%,45%)`;
+    let s=`<svg width=${W} height=${H} style="border:1px solid #ccc;background:#fafafa"><line x1=${sx(0)} x2=${sx(0)} y1=0 y2=${H} stroke="#ddd"/><line x1=0 x2=${W} y1=${sy(0)} y2=${sy(0)} stroke="#ddd"/>`;
+    U.forEach(u=>s+=`<circle cx=${sx(u.cx)} cy=${sy(u.cy)} r=3 fill="${dc(u.di)}" opacity=.65><title>${u.day} ${u.stim=='b'?'barsweep':'sparsenoise'}\n${u.cx}, ${u.cy} dva</title></circle>`);
+    s+=`<text x=4 y=12 font-size=10 fill="#666">RF centres of units in this area (dva, y up); colour = day; SNR gates ${AREAS.rf_snr.barsweep}/${AREAS.rf_snr.sparsenoise}</text></svg>`;
+    const leg=days.map((d,i)=>d.rf_n?`<span class=chip style="background:${dc(i)};color:#fff">${d.day}</span>`:'').join('');
+    h+=`<h3>RF centres (${U.length} units, mapped to channel by probe depth)</h3>${s}<div>${leg}</div>`;
+  } else h+='<p class=tip>No RF units in this area.</p>';
+  $('#areadet').innerHTML=h;
+  $('#areadet').querySelectorAll('a[data-day]').forEach(l=>l.onclick=e=>{e.preventDefault();show(l.dataset.day)});
 }
 </script></body></html>

@@ -43,6 +43,12 @@ def checkerboard(day): return _cached("checkerboard", day)
 @app.get("/api/rfmap/<day>")
 def rfmap(day): return _cached("rfmap", day)
 
+@app.get("/api/areas")
+def areas():
+    f = C.CATALOG.parent / "areas.json"
+    if not f.exists(): abort(404, "run precompute/area_summary.py first")
+    return send_from_directory(f.parent, f.name, mimetype="application/json")
+
 @app.get("/api/units/<day>/<name>")
 def units(day, name):
     f = C.SORT_ROOT / day / name / "units.csv"
